@@ -109,4 +109,4 @@ def clear_terminal() -> None:
 
     command = commands.get(os.name)
     if command:
-        subprocess.run(command, shell=True, check=True)  # noqa: S603
+        subprocess.run(command, shell=True, check=True)  # noqa: S602

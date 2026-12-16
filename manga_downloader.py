@@ -11,7 +11,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import aiohttp
 from rich.live import Live
 
 from src.comic_generator import generate_comic_files

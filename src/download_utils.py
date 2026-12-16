@@ -1,13 +1,14 @@
 """Utilities for handling file downloads with progress tracking."""
+from __future__ import annotations
 
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import requests
 from requests import Response
-from rich.progress import Progress
 
 from .config import (
     CHUNK_SIZE,
@@ -23,6 +24,9 @@ from .config import (
     URL_FILENAME_REGEX,
 )
 from .file_utils import create_download_directory, write_file
+
+if TYPE_CHECKING:
+    from rich.progress import Progress
 
 
 def manage_running_tasks(futures: dict, job_progress: Progress) -> None:
@@ -144,10 +148,9 @@ def download_chapter(
             )
             response.raise_for_status()
             download_page(response, page, extension, download_path)
-        except requests.exceptions.RequestException as req_err:
-            logging.error(
-                "Chapter %d: page %d failed: %s", indx_chapter + 1, page, req_err,
-            )
+
+        except requests.exceptions.RequestException:
+            logging.exception("Chapter %d: page %d failed", indx_chapter + 1, page)
 
         job_progress.update(task, completed=(page / len(image_urls)) * 100)
 
