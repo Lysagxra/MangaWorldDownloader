@@ -146,7 +146,7 @@ async def process_manga_download(
     volume_mode: bool = False,
 ) -> None:
     """Process the complete download and PDF generation workflow for a manga."""
-    _, manga_name, manga_slug = extract_manga_info(url)
+    _, manga_name, _ = extract_manga_info(url)
     soup = await fetch_page(url)
 
     if volume_mode:
