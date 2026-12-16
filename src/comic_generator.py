@@ -39,10 +39,11 @@ def convert2cbz(image_paths: list[Path], output_cbz_path: str) -> None:
         "w",
         compression=zipfile.ZIP_DEFLATED,
     ) as cbz_file:
-        for image_path in image_paths:
+        # Number pages across chapters so names don't collide in volume files.
+        for number, image_path in enumerate(image_paths, start=1):
             cbz_file.write(
                 image_path,
-                arcname=image_path.name,
+                arcname=f"{number:04d}{image_path.suffix}",
             )
 
     logging.info("CBZ created: %s", output_cbz)

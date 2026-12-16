@@ -31,7 +31,7 @@ from .config import (
     TIMEOUT,
     WAIT_TIME_RETRIES,
 )
-from .general_utils import check_real_page
+from .general_utils import check_real_page, fetch_page
 
 
 async def fetch_chapter_data(chapter_url: str, session: ClientSession) -> tuple:
@@ -200,54 +200,46 @@ def extract_volume_number(name: str) -> int:
     return int(match.group()) if match else 0
 
 
+# Parsers for the redesigned MangaWorld site.
+def extract_chapter_links(container: BeautifulSoup) -> list[str]:
+    """Return chapter URLs in reading order (the site lists newest first)."""
+    return [a["href"] for a in container.select("a.ch[href*='/read/']")][::-1]
+
+
 def extract_volume_info(soup: BeautifulSoup) -> list[dict]:
-    """Extract the volume list and relative list of chapter URLs.
-
-    If a page doesn't contain volumes, it'll retrieve a volume with all chapters.
-    Output:
-        [
-            {"name": "Volume 1", "chapters": [{"title": ..., "url": ...}, ...]},
-            ...
-        ]
-    """
+    """Extract the volumes and their chapter URLs."""
     volumes = []
-    volume_elements = soup.find_all("div", {"class": "volume-element"})
+    for vol in soup.select("div.volume"):
+        name = vol.select_one(".volume-name")
+        chapters = extract_chapter_links(vol)
+        if name and chapters:
+            volumes.append(
+                {
+                    "name": name.get_text(strip=True),
+                    "chapters": chapters,
+                    "cover": (img := vol.select_one("img[data-cover]"))
+                    and img["data-cover"],
+                },
+            )
 
-    if volume_elements:
-        for vol in volume_elements:
-            # Volume name
-            name_tag = vol.find("p", {"class": "volume-name"})
-            volume_name = name_tag.get_text(strip=True) if name_tag else "Volume"
-
-            # Volume chapters
-            chapters = []
-            chapters_container = vol.find("div", {"class": "volume-chapters"})
-
-            if chapters_container:
-                chapter_divs = chapters_container.find_all("div", {"class": "chapter"})
-
-                for chap in chapter_divs:
-                    a_tag = chap.find("a", {"class": "chap"}, title=True)
-                    if a_tag:
-                        chapters.append(
-                            {
-                                "title": a_tag["title"],
-                                "url": a_tag["href"],
-                            },
-                        )
-
-            if chapters:
-                volumes.append(
-                    {
-                        "name": volume_name,
-                        "chapters": sorted(chapters, key=lambda chap: chap["title"]),
-                    },
-                )
-    else:
-        # No available volumes
+    if not volumes:
         logging.error("The selected link doesn't have available volumes.")
-        return []
 
-    # Return sorted volumes by number
     volumes.sort(key=lambda v: extract_volume_number(v["name"]))
     return volumes
+
+
+async def fetch_page_images(chapter_urls: list[str]) -> list[list[str]]:
+    """Return the image URLs of every chapter, in the given order."""
+    limit = asyncio.Semaphore(4)
+
+    async def fetch(url: str) -> list[str]:
+        async with limit:
+            soup = await fetch_page(url, TIMEOUT)
+        found = soup.select("img.reader-page[src]") if soup else []
+        images = [img["src"] for img in found]
+        if not images:
+            logging.error("No page images found at %s", url)
+        return images
+
+    return await asyncio.gather(*(fetch(url) for url in chapter_urls))

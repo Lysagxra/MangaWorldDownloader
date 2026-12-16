@@ -11,6 +11,7 @@ from rich.progress import Progress
 
 from .config import (
     CHUNK_SIZE,
+    DOWNLOAD_FOLDER,
     HEADERS,
     HTTP_STATUS_OK,
     MAX_WORKERS,
@@ -28,7 +29,7 @@ def manage_running_tasks(futures: dict, job_progress: Progress) -> None:
     """Manage the status of running tasks and update their progress."""
     while futures:
         for future in list(futures.keys()):
-            if future.running():
+            if future.running() or future.done():
                 task = futures.pop(future)
                 job_progress.update(task, visible=True)
 
@@ -123,28 +124,50 @@ def attempt_download_page(
 
 def download_chapter(
     item_info: tuple,
-    pages_per_chapter: list[str],
     manga_name: str,
     task_info: tuple,
 ) -> None:
     """Download all pages for a specific manga chapter and updates the progress."""
     job_progress, task, overall_task = task_info
-    indx_chapter, base_download_link = item_info
+    indx_chapter, image_urls = item_info
 
     download_path = create_download_directory(manga_name, indx_chapter)
-    num_pages = int(pages_per_chapter[indx_chapter])
 
-    for page in range(1, num_pages + 1):
-        success = attempt_download_page(page, base_download_link, download_path)
-        if not success:
+    for page, url in enumerate(image_urls, start=1):
+        extension = Path(url.split("?")[0]).suffix
+        try:
+            response = SESSION.get(
+                url,
+                stream=True,
+                headers={**HEADERS, "Referer": "https://www.mangaworld.me/"},
+                timeout=TIMEOUT,
+            )
+            response.raise_for_status()
+            download_page(response, page, extension, download_path)
+        except requests.exceptions.RequestException as req_err:
             logging.error(
-                "Chapter %d: Page %d of could not be downloaded with any extension",
-                indx_chapter + 1,
-                page,
+                "Chapter %d: page %d failed: %s", indx_chapter + 1, page, req_err,
             )
 
-        progress_percentage = (page / num_pages) * 100
-        job_progress.update(task, completed=progress_percentage)
+        job_progress.update(task, completed=(page / len(image_urls)) * 100)
 
     job_progress.update(task, completed=100, visible=False)
     job_progress.advance(overall_task)
+
+
+def download_cover(url: str | None, volume_path: str) -> None:
+    """Save the volume cover so that it becomes the first page."""
+    if not url:
+        logging.warning("No cover found for %s", volume_path)
+        return
+
+    folder = Path(DOWNLOAD_FOLDER) / volume_path
+    folder.mkdir(parents=True, exist_ok=True)
+    extension = Path(url.split("?")[0]).suffix
+
+    try:
+        response = SESSION.get(url, headers=HEADERS, timeout=TIMEOUT)
+        response.raise_for_status()
+        (folder / f"00 - Copertina{extension}").write_bytes(response.content)
+    except requests.exceptions.RequestException as req_err:
+        logging.warning("Cover download failed: %s", req_err)
