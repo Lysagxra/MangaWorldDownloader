@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -486,18 +487,17 @@ def _cover_extension(url: str) -> str:
 
 
 def _download_single_cover(
-    session: requests.Session,
     url: str,
     target_path: Path,
     timeout: int = 15,
 ) -> bool:
-    """Download a single cover image."""
+    """Download a single cover image safely across worker threads."""
     if target_path.exists() and target_path.stat().st_size > 0:
         return True
 
     try:
         headers = {**HEADERS, "Referer": f"{MANGAWORLD_BASE_URL}/"}
-        resp = session.get(url, headers=headers, timeout=timeout)
+        resp = requests.get(url, headers=headers, timeout=timeout)
         resp.raise_for_status()
         _atomic_write_bytes(target_path, resp.content)
         return True
@@ -506,42 +506,62 @@ def _download_single_cover(
         return False
 
 
+def _collect_cover_jobs(
+    covers_dir: Path, metadata: MangaMetadata
+) -> list[tuple[object, str, Path, str]]:
+    """Build list of (owner, url, target_path, relative_path) cover tasks."""
+    jobs: list[tuple[object, str, Path, str]] = []
+    if metadata.cover_url:
+        ext = _cover_extension(metadata.cover_url)
+        filename = f"series{ext}"
+        jobs.append(
+            (
+                metadata,
+                metadata.cover_url,
+                covers_dir / filename,
+                f"{COVERS_DIRNAME}/{filename}",
+            )
+        )
+    for idx, vol in enumerate(metadata.volumes):
+        if not vol.cover_url:
+            continue
+        ext = _cover_extension(vol.cover_url)
+        num = vol.number if vol.number > 0 else idx + 1
+        filename = f"vol_{num:03d}{ext}"
+        jobs.append(
+            (vol, vol.cover_url, covers_dir / filename, f"{COVERS_DIRNAME}/{filename}")
+        )
+    return jobs
+
+
 def download_metadata_covers(
     manga_dir: Path,
     metadata: MangaMetadata,
     timeout: int = 15,
 ) -> bool:
-    """Download all covers for a manga."""
+    """Download all missing covers for a manga concurrently."""
     covers_dir = manga_dir / COVERS_DIRNAME
+    jobs = _collect_cover_jobs(covers_dir, metadata)
+    missing = [
+        job for job in jobs if not (job[2].exists() and job[2].stat().st_size > 0)
+    ]
+    succeeded: set[Path] = {job[2] for job in jobs} - {job[2] for job in missing}
+
+    if missing:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = {
+                executor.submit(_download_single_cover, url, target, timeout): target
+                for _, url, target, _ in missing
+            }
+            for future, target in futures.items():
+                if future.result():
+                    succeeded.add(target)
+
     changed = False
-
-    with requests.Session() as session:
-        if metadata.cover_url:
-            ext = _cover_extension(metadata.cover_url)
-            target = covers_dir / f"series{ext}"
-            if _download_single_cover(session, metadata.cover_url, target, timeout):
-                new_file = f"{COVERS_DIRNAME}/series{ext}"
-                if metadata.cover_file != new_file:
-                    metadata.cover_file = new_file
-                    changed = True
-
-        for i, vol in enumerate(metadata.volumes):
-            if not vol.cover_url:
-                continue
-
-            ext = _cover_extension(vol.cover_url)
-            if vol.number > 0:
-                filename = f"vol_{vol.number:03d}{ext}"
-            else:
-                filename = f"vol_{i + 1:03d}{ext}"
-
-            target = covers_dir / filename
-            if _download_single_cover(session, vol.cover_url, target, timeout):
-                new_file = f"{COVERS_DIRNAME}/{filename}"
-                if vol.cover_file != new_file:
-                    vol.cover_file = new_file
-                    changed = True
-
+    for owner, _, target, rel_path in jobs:
+        if target in succeeded and owner.cover_file != rel_path:
+            owner.cover_file = rel_path
+            changed = True
     return changed
 
 

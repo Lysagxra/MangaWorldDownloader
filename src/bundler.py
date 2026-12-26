@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rich.console import Console
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -764,13 +765,25 @@ def bundle_manga(
         msg = f"Manga directory does not exist: {manga_dir}"
         raise ValueError(msg)
 
-    metadata = ensure_metadata(
-        manga_dir,
-        url=config.url,
-        refresh=config.refresh_metadata,
-        offline=config.offline,
-        download_covers=config.include_covers,
-    )
+    if progress is None:
+        with Console().status(
+            f"[cyan]Loading metadata and covers for {manga_dir.name}...[/cyan]"
+        ):
+            metadata = ensure_metadata(
+                manga_dir,
+                url=config.url,
+                refresh=config.refresh_metadata,
+                offline=config.offline,
+                download_covers=config.include_covers,
+            )
+    else:
+        metadata = ensure_metadata(
+            manga_dir,
+            url=config.url,
+            refresh=config.refresh_metadata,
+            offline=config.offline,
+            download_covers=config.include_covers,
+        )
     chapters, has_local_volumes = discover_chapters(manga_dir)
     if not chapters:
         logger.warning("No chapters found in %s", manga_dir)

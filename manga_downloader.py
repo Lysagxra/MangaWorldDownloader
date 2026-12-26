@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import requests
+from rich.console import Console
 from rich.live import Live
 
 from src.bundler import BundlerConfig, build_bundler_config, bundle_manga
@@ -25,11 +26,7 @@ from src.crawler_utils import (
 from src.download_utils import download_chapter, download_cover, run_in_parallel
 from src.format_utils import extract_manga_info
 from src.general_utils import clear_terminal, fetch_page, validate_index_range
-from src.metadata_utils import (
-    download_metadata_covers,
-    extract_manga_metadata,
-    save_metadata,
-)
+from src.metadata_utils import extract_manga_metadata, save_metadata
 from src.progress_utils import (
     create_progress_bar,
     create_progress_table,
@@ -45,22 +42,32 @@ def _save_manga_metadata(
     soup: BeautifulSoup,
     url: str,
     manga_name: str,
-    bundler_config: BundlerConfig | None,
 ) -> Path:
-    """Extract and save metadata for a manga, optionally downloading covers."""
+    """Extract and save metadata.json for a manga without extra network calls."""
     manga_dir = Path(DOWNLOAD_FOLDER) / manga_name
     try:
         meta = extract_manga_metadata(soup, url)
         save_metadata(manga_dir, meta)
-        if (
-            bundler_config is not None
-            and bundler_config.include_covers
-            and not bundler_config.offline
-        ):
-            download_metadata_covers(manga_dir, meta)
     except (OSError, ValueError, AttributeError, requests.RequestException) as exc:
         logging.warning("Could not save metadata for %s: %s", manga_name, exc)
     return manga_dir
+
+
+async def _fetch_images_with_progress(
+    title: str, chapter_urls: list[str]
+) -> list[list[str]]:
+    """Fetch chapter image URLs while displaying a Rich progress bar."""
+    job_progress = create_progress_bar()
+    progress_table = create_progress_table(title, job_progress)
+    task = job_progress.add_task(
+        f"[cyan]Fetching {len(chapter_urls)} chapter links",
+        total=len(chapter_urls),
+    )
+    with Live(progress_table, refresh_per_second=10):
+        return await fetch_page_images(
+            chapter_urls,
+            on_chapter_fetched=lambda: job_progress.advance(task),
+        )
 
 
 def process_comic_generation(
@@ -124,7 +131,10 @@ async def process_volume(
 ) -> None:
     """Process and downloads a single volume."""
     manga_name, _ = manga_info
-    download_links = await fetch_page_images(volume["chapters"])
+    download_links = await _fetch_images_with_progress(
+        f"{manga_name} - {volume['name']}",
+        volume["chapters"],
+    )
     download_cover(volume["cover"], f"{manga_name}/{volume['name']}")
 
     download_chapter_with_progress(
@@ -183,9 +193,10 @@ async def process_manga_download(  # pylint: disable=too-many-arguments
 ) -> None:
     """Process the complete download and PDF generation workflow for a manga."""
     _, manga_name, _ = extract_manga_info(url)
-    soup = await fetch_page(url)
+    with Console().status(f"[cyan]Fetching {manga_name} page...[/cyan]"):
+        soup = await fetch_page(url)
 
-    manga_dir = _save_manga_metadata(soup, url, manga_name, bundler_config)
+    manga_dir = _save_manga_metadata(soup, url, manga_name)
 
     effective_output_format = output_format if bundler_config is None else None
 
@@ -209,7 +220,8 @@ async def process_manga_download(  # pylint: disable=too-many-arguments
             end_index,
             length=len(chapter_urls),
         )
-        download_links = await fetch_page_images(
+        download_links = await _fetch_images_with_progress(
+            manga_name,
             chapter_urls[start_chapter:end_chapter],
         )
         download_chapter_with_progress(
