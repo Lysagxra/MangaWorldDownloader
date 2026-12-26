@@ -27,7 +27,10 @@ async def process_urls(urls: list[str], args: Namespace) -> None:
 
     for url in urls:
         await process_manga_download(
-            url, output_format=args.format, bundler_config=bundler_config
+            url,
+            output_format=args.format,
+            bundler_config=bundler_config,
+            overwrite=bool(getattr(args, "overwrite", False)),
         )
 
 

@@ -229,7 +229,10 @@ def add_bundler_arguments(parser: ArgumentParser, *, standalone: bool = False) -
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Overwrite existing output files instead of skipping them.",
+        help=(
+            "Overwrite existing downloaded chapters/pages and output files "
+            "instead of skipping them."
+        ),
     )
 
 

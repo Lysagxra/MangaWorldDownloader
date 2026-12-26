@@ -244,13 +244,22 @@ async def fetch_page_images(
 
     async def fetch(url: str) -> list[str]:
         try:
-            async with limit:
-                soup = await fetch_page(url, TIMEOUT)
-            found = soup.select("img.reader-page[src]") if soup else []
-            images = [img["src"] for img in found]
-            if not images:
-                logging.error("No page images found at %s", url)
-            return images
+            for attempt in range(3):
+                async with limit:
+                    soup = await fetch_page(
+                        url,
+                        TIMEOUT,
+                        retries=3,
+                        exit_on_error=False,
+                    )
+                found = soup.select("img.reader-page[src]") if soup else []
+                images = [img["src"] for img in found]
+                if images:
+                    return images
+                if attempt < 2:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+            logging.error("No page images found at %s", url)
+            return []
         finally:
             if on_chapter_fetched is not None:
                 on_chapter_fetched()

@@ -5,6 +5,8 @@ parsing HTML, creating download directories, and clearing the terminal, making i
 reusable across projects.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
@@ -59,24 +61,40 @@ async def check_real_page(
     return initial_response
 
 
-async def fetch_page(url: str, timeout: int = 10) -> BeautifulSoup:
-    """Fetch the HTML content of a webpage."""
-    # Create a new session per worker
+async def fetch_page(
+    url: str,
+    timeout: int = 10,
+    *,
+    retries: int = 3,
+    exit_on_error: bool = True,
+) -> BeautifulSoup | None:
+    """Fetch the HTML content of a webpage with retries."""
+    attempts = max(1, retries)
     async with aiohttp.ClientSession(headers=FETCH_HEADERS) as session:
-        try:
-            async with session.get(url, timeout=timeout) as response:
-                html = await response.text()
-                parsed_response = BeautifulSoup(html, "html.parser")
+        for attempt in range(attempts):
+            try:
+                async with session.get(url, timeout=timeout) as response:
+                    response.raise_for_status()
+                    html = await response.text()
+                    parsed_response = BeautifulSoup(html, "html.parser")
 
-            return await check_real_page(parsed_response, session, timeout)
+                return await check_real_page(parsed_response, session, timeout)
 
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            logging.exception("Error fetching page %s", url)
-            sys.exit(1)
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                if attempt < attempts - 1:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                logging.exception("Error fetching page %s", url)
+                if exit_on_error:
+                    sys.exit(1)
+                return None
+    return None
 
 
 def validate_index_range(
-    start_index: int, end_index: int, length: int,
+    start_index: int | None,
+    end_index: int | None,
+    length: int,
 ) -> tuple[int, int]:
     """Validate the index range provided by the user."""
 
@@ -84,20 +102,18 @@ def validate_index_range(
         logging.warning(message)
         sys.exit(1)
 
-    if start_index:
-        if start_index < 1 or start_index > length:
-            log_and_exit(f"Start index must be between 1 and {length}.")
+    if start_index is not None and (start_index < 1 or start_index > length):
+        log_and_exit(f"Start index must be between 1 and {length}.")
 
-    if start_index and end_index:
-        if start_index > end_index:
-            log_and_exit("Start index cannot be greater than end episode.")
+    if end_index is not None and (end_index < 1 or end_index > length):
+        log_and_exit(f"End index must be between 1 and {length}.")
 
-        if start_index > length:
-            log_and_exit(f"End index must be between 1 and {length}.")
+    if start_index is not None and end_index is not None and start_index > end_index:
+        log_and_exit("Start index cannot be greater than end episode.")
 
-    start_index = start_index - 1 if start_index else 0
-    end_index = end_index if end_index else length
-    return start_index, end_index
+    start_pos = start_index - 1 if start_index else 0
+    end_pos = end_index if end_index else length
+    return start_pos, end_pos
 
 
 def clear_terminal() -> None:
