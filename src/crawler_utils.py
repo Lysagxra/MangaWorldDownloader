@@ -17,10 +17,14 @@ import asyncio
 import logging
 import random
 import re
+from typing import TYPE_CHECKING
 
 import aiohttp
 from aiohttp import ClientSession
 from bs4 import BeautifulSoup
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from .config import (
     FETCH_HEADERS,
@@ -43,7 +47,8 @@ async def fetch_chapter_data(chapter_url: str, session: ClientSession) -> tuple:
                 soup = BeautifulSoup(await response.text(), "html.parser")
                 validated_soup = await check_real_page(soup, session, TIMEOUT)
                 page_item = validated_soup.find(
-                    "select", {"class": "page custom-select"},
+                    "select",
+                    {"class": "page custom-select"},
                 )
                 if page_item:
                     option_text = page_item.find("option").get_text()
@@ -229,17 +234,34 @@ def extract_volume_info(soup: BeautifulSoup) -> list[dict]:
     return volumes
 
 
-async def fetch_page_images(chapter_urls: list[str]) -> list[list[str]]:
+async def fetch_page_images(
+    chapter_urls: list[str],
+    *,
+    on_chapter_fetched: Callable[[], None] | None = None,
+) -> list[list[str]]:
     """Return the image URLs of every chapter, in the given order."""
     limit = asyncio.Semaphore(4)
 
     async def fetch(url: str) -> list[str]:
-        async with limit:
-            soup = await fetch_page(url, TIMEOUT)
-        found = soup.select("img.reader-page[src]") if soup else []
-        images = [img["src"] for img in found]
-        if not images:
+        try:
+            for attempt in range(3):
+                async with limit:
+                    soup = await fetch_page(
+                        url,
+                        TIMEOUT,
+                        retries=3,
+                        exit_on_error=False,
+                    )
+                found = soup.select("img.reader-page[src]") if soup else []
+                images = [img["src"] for img in found]
+                if images:
+                    return images
+                if attempt < 2:
+                    await asyncio.sleep(1.5 * (attempt + 1))
             logging.error("No page images found at %s", url)
-        return images
+            return []
+        finally:
+            if on_chapter_fetched is not None:
+                on_chapter_fetched()
 
     return await asyncio.gather(*(fetch(url) for url in chapter_urls))
