@@ -195,6 +195,14 @@ def add_bundler_arguments(parser: ArgumentParser, *, standalone: bool = False) -
             default=None,
             help="Explicit MangaWorld URL for metadata lookup.",
         )
+        parser.add_argument(
+            "--organize-volumes",
+            action="store_true",
+            help=(
+                "Move flat chapter folders into Volume subfolders using "
+                "MangaWorld metadata before bundling."
+            ),
+        )
 
     parser.add_argument(
         "--refresh-metadata",

@@ -79,6 +79,7 @@ class BundlerConfig:  # pylint: disable=too-many-instance-attributes
     refresh_metadata: bool = False
     offline: bool = False
     include_covers: bool = True
+    organize_volumes: bool = False
     processing: ProcessingOptions = field(default_factory=ProcessingOptions)
 
 
@@ -155,6 +156,7 @@ def build_bundler_config(
         refresh_metadata=bool(getattr(args, "refresh_metadata", False)),
         offline=bool(getattr(args, "offline", False)),
         include_covers=not bool(getattr(args, "no_covers", False)),
+        organize_volumes=bool(getattr(args, "organize_volumes", False)),
         processing=processing,
     )
 
@@ -757,6 +759,69 @@ def _execute_plans(plans: list[BundlePlan], ctx: _WriteContext) -> BundleResult:
     )
 
 
+def _copy_volume_cover(manga_dir: Path, vol_dir: Path, cover_rel: str | None) -> None:
+    """Copy a cached volume cover as 00 - Copertina.<ext> atomically."""
+    src = _resolve_cover_path(manga_dir, cover_rel)
+    if src is None or _find_local_cover(vol_dir) is not None:
+        return
+    dest = vol_dir / f"00 - Copertina{src.suffix.lower()}"
+    part = dest.with_name(f"{dest.name}.part")
+    try:
+        part.write_bytes(src.read_bytes())
+        part.replace(dest)
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
+
+
+def _move_chapters_into_dir(chapters: list[ChapterSource], target_dir: Path) -> int:
+    """Move chapter folders into target_dir without overwriting existing ones."""
+    target_dir.mkdir(exist_ok=True)
+    moved = 0
+    for ch in chapters:
+        dest = target_dir / ch.path.name
+        if dest.exists():
+            logger.warning("Skipping move; destination already exists: %s", dest)
+            continue
+        ch.path.replace(dest)
+        moved += 1
+    return moved
+
+
+def organize_chapters_into_volumes(
+    manga_dir: Path, metadata: MangaMetadata | None
+) -> int:
+    """Reorganize flat chapter folders into Volume subfolders using metadata."""
+    if metadata is None or not metadata.volumes:
+        logger.warning("No volume metadata available to organize %s.", manga_dir.name)
+        return 0
+
+    chapters, has_local_volumes = discover_chapters(manga_dir)
+    if has_local_volumes:
+        logger.info("%s is already organized into volume folders.", manga_dir.name)
+        return 0
+
+    by_idx = {ch.index: ch for ch in chapters}
+    assigned: set[int] = set()
+    moved = 0
+
+    for vol in metadata.volumes:
+        matched = [by_idx[cm.index] for cm in vol.chapters if cm.index in by_idx]
+        if not matched:
+            continue
+        vol_dir = manga_dir / sanitize_filename(vol.name)
+        moved += _move_chapters_into_dir(matched, vol_dir)
+        assigned.update(ch.index for ch in matched)
+        _copy_volume_cover(manga_dir, vol_dir, vol.cover_file)
+
+    extras = [ch for ch in chapters if ch.index not in assigned]
+    if moved > 0 and extras:
+        moved += _move_chapters_into_dir(extras, manga_dir / "Capitoli Extra")
+
+    logger.info("Organized %d chapters into volume folders in %s", moved, manga_dir)
+    return moved
+
+
 def bundle_manga(
     manga_dir: Path, config: BundlerConfig, *, progress: Progress | None = None
 ) -> BundleResult:
@@ -784,6 +849,8 @@ def bundle_manga(
             offline=config.offline,
             download_covers=config.include_covers,
         )
+    if config.organize_volumes:
+        organize_chapters_into_volumes(manga_dir, metadata)
     chapters, has_local_volumes = discover_chapters(manga_dir)
     if not chapters:
         logger.warning("No chapters found in %s", manga_dir)

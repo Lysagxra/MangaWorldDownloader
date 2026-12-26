@@ -244,6 +244,7 @@ python3 bundle_manga.py <target_folder> [options]
 | `--lossless` | Uses lossless compression where possible. |
 | `--ereader` | Preset for specific devices: `generic`, `kindle`, `kobo`, `color`. |
 | `--url` | Manga URL to fetch metadata if not cached. |
+| `--organize-volumes` | Move flat chapter folders into `Volume` subfolders before bundling (`bundle_manga.py`). |
 | `--refresh-metadata` | Forces re-download of `metadata.json`. |
 | `--offline` | Uses only cached metadata, no network requests. |
 | `--no-covers` | Skips generation of volume/manga covers. |

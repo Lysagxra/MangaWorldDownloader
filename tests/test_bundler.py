@@ -11,7 +11,12 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from PIL import Image
 
-from src.bundler import BundlerConfig, bundle_manga, discover_chapters
+from src.bundler import (
+    BundlerConfig,
+    bundle_manga,
+    discover_chapters,
+    organize_chapters_into_volumes,
+)
 from src.image_processor import (
     EREADER_PROFILES,
     ProcessedPage,
@@ -22,6 +27,9 @@ from src.image_processor import (
     iter_webtoon_pages,
 )
 from src.metadata_utils import (
+    ChapterMeta,
+    MangaMetadata,
+    VolumeMeta,
     extract_manga_metadata,
     load_metadata,
     save_metadata,
@@ -484,6 +492,58 @@ class TestBundler(unittest.TestCase):
             result2 = bundle_manga(manga_dir, config)
             self.assertEqual(result2.created_files, [])
             self.assertGreaterEqual(len(result2.skipped_files), 1)
+
+    def test_organize_chapters_into_volumes(self):
+        """Verify --organize-volumes groups flat chapters and is idempotent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            manga_dir = Path(tmp) / "OrgManga"
+            for idx in range(1, 6):
+                _make_chapter(manga_dir, f"Chapter {idx}", n_pages=1)
+            cover_path = manga_dir / ".covers" / "vol_001.jpg"
+            _save_img(cover_path, (100, 150), (20, 40, 60))
+
+            meta = MangaMetadata(
+                title="OrgManga",
+                slug="orgmanga",
+                url="https://mangaworld.example/manga/1/orgmanga",
+                volumes=[
+                    VolumeMeta(
+                        name="Volume 01",
+                        number=1,
+                        cover_file=".covers/vol_001.jpg",
+                        chapters=[
+                            ChapterMeta(index=1, title="Cap 1", url="/r/1"),
+                            ChapterMeta(index=2, title="Cap 2", url="/r/2"),
+                        ],
+                    ),
+                    VolumeMeta(
+                        name="Volume 02",
+                        number=2,
+                        chapters=[
+                            ChapterMeta(index=3, title="Cap 3", url="/r/3"),
+                            ChapterMeta(index=4, title="Cap 4", url="/r/4"),
+                        ],
+                    ),
+                ],
+            )
+            save_metadata(manga_dir, meta)
+
+            config = BundlerConfig(
+                output_format="cbz", offline=True, organize_volumes=True
+            )
+            result = bundle_manga(manga_dir, config)
+            self.assertEqual(len(result.created_files), 3)
+            for rel in (
+                "Volume 01/Chapter 1",
+                "Volume 01/Chapter 2",
+                "Volume 01/00 - Copertina.jpg",
+                "Volume 02/Chapter 3",
+                "Volume 02/Chapter 4",
+                "Capitoli Extra/Chapter 5",
+            ):
+                self.assertTrue((manga_dir / rel).exists(), f"Missing {rel}")
+            self.assertFalse((manga_dir / "Chapter 1").exists())
+            self.assertEqual(organize_chapters_into_volumes(manga_dir, meta), 0)
 
 
 if __name__ == "__main__":
