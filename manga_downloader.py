@@ -11,8 +11,10 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import requests
 from rich.live import Live
 
+from src.bundler import BundlerConfig, build_bundler_config, bundle_manga
 from src.comic_generator import generate_comic_files
 from src.config import DOWNLOAD_FOLDER, parse_arguments
 from src.crawler_utils import (
@@ -23,6 +25,11 @@ from src.crawler_utils import (
 from src.download_utils import download_chapter, download_cover, run_in_parallel
 from src.format_utils import extract_manga_info
 from src.general_utils import clear_terminal, fetch_page, validate_index_range
+from src.metadata_utils import (
+    download_metadata_covers,
+    extract_manga_metadata,
+    save_metadata,
+)
 from src.progress_utils import (
     create_progress_bar,
     create_progress_table,
@@ -32,6 +39,28 @@ from src.progress_utils import (
 if TYPE_CHECKING:
     from bs4 import BeautifulSoup
     from rich.progress import Progress
+
+
+def _save_manga_metadata(
+    soup: BeautifulSoup,
+    url: str,
+    manga_name: str,
+    bundler_config: BundlerConfig | None,
+) -> Path:
+    """Extract and save metadata for a manga, optionally downloading covers."""
+    manga_dir = Path(DOWNLOAD_FOLDER) / manga_name
+    try:
+        meta = extract_manga_metadata(soup, url)
+        save_metadata(manga_dir, meta)
+        if (
+            bundler_config is not None
+            and bundler_config.include_covers
+            and not bundler_config.offline
+        ):
+            download_metadata_covers(manga_dir, meta)
+    except (OSError, ValueError, AttributeError, requests.RequestException) as exc:
+        logging.warning("Could not save metadata for %s: %s", manga_name, exc)
+    return manga_dir
 
 
 def process_comic_generation(
@@ -56,6 +85,7 @@ def download_chapter_with_progress(
     download_links: list[list[str]],
     output_format: str | None = None,
     volume_name: str | None = None,
+    bundler_config: BundlerConfig | None = None,
 ) -> None:
     """Download the chapters of a manga and displays a progress bar.
 
@@ -76,7 +106,7 @@ def download_chapter_with_progress(
             job_progress,
             working_path,
         )
-        if output_format:
+        if output_format and bundler_config is None:
             single_file = volume_name is not None
             process_comic_generation(
                 working_path,
@@ -90,6 +120,7 @@ async def process_volume(
     volume: dict,
     manga_info: tuple[str, str],
     output_format: str | None = None,
+    bundler_config: BundlerConfig | None = None,
 ) -> None:
     """Process and downloads a single volume."""
     manga_name, _ = manga_info
@@ -101,15 +132,18 @@ async def process_volume(
         download_links,
         output_format=output_format,
         volume_name=volume["name"],
+        bundler_config=bundler_config,
     )
 
 
-async def process_volumes_download(
+async def process_volumes_download(  # pylint: disable=too-many-arguments
     soup: BeautifulSoup,
     manga_info: tuple[str, str],
     start_index: int | None = None,
     end_index: int | None = None,
+    *,
     output_format: str | None = None,
+    bundler_config: BundlerConfig | None = None,
 ) -> None:
     """Process selected manga volumes and downloads their chapters."""
     volumes = extract_volume_info(soup)
@@ -134,20 +168,26 @@ async def process_volumes_download(
             volume,
             manga_info,
             output_format=output_format,
+            bundler_config=bundler_config,
         )
 
 
-async def process_manga_download(
+async def process_manga_download(  # pylint: disable=too-many-arguments
     url: str,
     start_index: int | None = None,
     end_index: int | None = None,
     *,
     output_format: str | None = None,
     volume_mode: bool = False,
+    bundler_config: BundlerConfig | None = None,
 ) -> None:
     """Process the complete download and PDF generation workflow for a manga."""
     _, manga_name, _ = extract_manga_info(url)
     soup = await fetch_page(url)
+
+    manga_dir = _save_manga_metadata(soup, url, manga_name, bundler_config)
+
+    effective_output_format = output_format if bundler_config is None else None
 
     if volume_mode:
         await process_volumes_download(
@@ -155,7 +195,8 @@ async def process_manga_download(
             (manga_name, None),
             start_index,
             end_index,
-            output_format=output_format,
+            output_format=effective_output_format,
+            bundler_config=bundler_config,
         )
 
     else:
@@ -174,20 +215,35 @@ async def process_manga_download(
         download_chapter_with_progress(
             manga_name,
             download_links,
-            output_format=output_format,
+            output_format=effective_output_format,
+            bundler_config=bundler_config,
         )
+
+    if bundler_config is not None:
+        bundle_manga(manga_dir, bundler_config)
 
 
 async def main() -> None:
     """Initiate the manga download process from a given URL."""
     clear_terminal()
     args = parse_arguments()
+
+    use_bundler = bool(
+        getattr(args, "bundle", False)
+        or getattr(args, "play_books", False)
+        or (args.format == "epub")
+    )
+    bundler_config = None
+    if use_bundler:
+        bundler_config = build_bundler_config(args, default_format="epub")
+
     await process_manga_download(
         args.url,
         start_index=args.start,
         end_index=args.end,
         output_format=args.format,
         volume_mode=args.volume,
+        bundler_config=bundler_config,
     )
 
 
